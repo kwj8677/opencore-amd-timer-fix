@@ -1,0 +1,20 @@
+--- a/Library/OcAppleKernelLib/CpuidPatches.c
++++ b/Library/OcAppleKernelLib/CpuidPatches.c
+@@ -1694,7 +1694,7 @@
+     }
+ 
+     busFCvtt2nValue = DivU64x64Remainder ((1000000000ULL << 32), busFreqValue, NULL);
+-    busFCvtn2tValue = DivU64x64Remainder ((1000000000ULL << 32), busFCvtt2nValue, NULL);
++    busFCvtn2tValue = DivU64x64Remainder (0xFFFFFFFFFFFFFFFFULL, busFCvtt2nValue, NULL);
+ 
+     tscFreqValue = CpuInfo->CPUFrequency;
+ 
+@@ -1705,7 +1705,7 @@
+     }
+ 
+     tscFCvtt2nValue = DivU64x64Remainder ((1000000000ULL << 32), tscFreqValue, NULL);
+-    tscFCvtn2tValue = DivU64x64Remainder ((1000000000ULL << 32), tscFCvtt2nValue, NULL);
++    tscFCvtn2tValue = DivU64x64Remainder (0xFFFFFFFFFFFFFFFFULL, tscFCvtt2nValue, NULL);
+   }
+   // For all other processors
+   else {
