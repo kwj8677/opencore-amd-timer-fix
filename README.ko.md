@@ -1,6 +1,17 @@
-# opencore-amd-timer-fix
+# OpenCore AMD 타이머 · 500ms가 왜 116ms로 계산될까?
 
-[English](README.md) · [패치 원문](pair.patch) · [검증 계획](TEST-PLAN.md) · [변경 이력](CHANGELOG.md) · [MIT](LICENSE)
+2022년 Ryzen 사용자들은 [오디오 끊김이 사라졌다고 보고했다](https://forum.amd-osx.com/threads/ryzen-7000-testing.3318/page-58). 당시 [OpenCore PR #396](https://github.com/acidanthera/OpenCorePkg/pull/396)이 바꾼 두 줄을 다시 살펴보니, 같은 500ms를 TSC 틱으로 바꿀 때 XNU 기준의 **23.28%**만 나온다.
+
+| 500 ms → TSC | Ticks | ms at 2,096,060,040 Hz |
+|:--|--:|--:|
+| OpenCore 1.0.8 · AMD | 244,013,504 | **116.415** |
+| XNU · candidate | 1,048,030,020 | **500.000** |
+
+Ryzen 5 3500U의 기존 DEBUG 로그에서 주파수 하나를 고정해 두 식을 비교했다. **116.415ms는 계산한 대기 한도**다. 실제 인터럽트 시각이나 TLB 응답 기한을 측정한 값은 아니다.
+
+[30초 검산](#quick-check) · [XNU 코드 대조](#kernel-paths) · [결과 공유](#replicate) · [English](README.md)
+
+[패치 원문](pair.patch) · [검증 계획](TEST-PLAN.md) · [변경 이력](CHANGELOG.md) · [MIT](LICENSE)
 
 ![OpenCore 1.0.8](https://img.shields.io/badge/OpenCore-1.0.8-24292f) ![실기 부팅 완료](https://img.shields.io/badge/verification-single--host_boot-b45309) ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-306998) ![MIT](https://img.shields.io/badge/license-MIT-167253)
 
@@ -8,6 +19,34 @@
 
 > **Real-hardware boot verified (single-host smoke test) · 2026-12-25**  
 > 정적 검증을 마쳤고 AMD 한 대에서 부팅과 짧은 부하 시험을 통과했다. 장기 안정성, 반복 부팅, TLB 슛다운 패닉과의 인과관계는 아직 확인하지 못했다.
+
+<a id="quick-check"></a>
+## 30초 검산
+
+Python 3만 있으면 된다. 아래 코드는 정수 나눗셈과 XNU의 32비트 우측 이동을 그대로 계산한다. 파일이나 펌웨어에 접근하지 않는다.
+
+```bash
+python3 - <<'PY'
+hz = 2_096_060_040
+forward = (10**9 << 32) // hz
+for name, numerator in [('OC AMD', 10**9 << 32), ('XNU', 2**64 - 1)]:
+    inverse = numerator // forward
+    ticks = (500_000_000 * inverse) >> 32
+    print(f'{name:6}  {ticks:13,} ticks  {ticks * 1000 / hz:7.3f} ms')
+PY
+```
+
+<a id="kernel-paths"></a>
+## 같은 계수가 어디까지 영향을 줄까?
+
+- **타이머** — [Ventura](https://github.com/apple-oss-distributions/xnu/blob/xnu-8792.41.9/osfmk/i386/rtclock_native.c#L81-L135)와 [Tahoe](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/i386/rtclock_native.c#L81-L135)의 이 파일은 동일하다. LAPIC 단발 모드는 버스 계수를, TSC deadline 모드는 TSC 계수를 쓴다. 조기 인터럽트가 오디오 지연을 줄였다는 가설은 당시 하드웨어 측정이 있어야 검증할 수 있다.
+- **커널 디버거(KDP)** — [초기화](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/i386/machine_routines.c#L960-L996)에서 기본 배포 커널의 500ms를 TSC 틱으로 바꾼다. [KDP](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/i386/mp.c#L1724-L1781)는 이 값으로 다른 CPU를 기다린다. 기존 패닉 4건에 기록된 한도는 244,013,300~244,014,009틱이었다. 위 계산과 가깝지만 부팅이 다르고 실제 경과 시간은 아니다.
+- **TLB** — [pmap](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/x86_64/pmap.c#L3055-L3085)은 절대시간으로 기한을 판정한다. 이 두 줄로 패닉 원인을 확정할 수 없다.
+
+<a id="replicate"></a>
+## 다른 Ryzen에서도 같은가?
+
+기존 DEBUG 기록만으로도 참여할 수 있다. 저장소 **Issues → New issue**에서 CPU 모델, OS와 OpenCore 버전, 각 클록의 Hz와 두 계수만 적어 달라. 오디오가 나빠졌거나 차이가 없는 결과도 중요하다. 전체 로그와 EFI는 올리지 말고, 검증을 위해 패닉을 유도하지 말자.
 
 ## 로그에 나온 값 재현하기
 
