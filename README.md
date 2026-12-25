@@ -1,6 +1,17 @@
-# opencore-amd-timer-fix
+# OpenCore on AMD · Why does a 500 ms timeout convert to 116 ms?
 
-[한국어](README.ko.md) · [Two-line patch](pair.patch) · [Test plan](TEST-PLAN.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
+In 2022, Ryzen users [reported smoother audio](https://forum.amd-osx.com/threads/ryzen-7000-testing.3318/page-58) after a timer change. Revisiting the two inverse conversions in [OpenCore PR #396](https://github.com/acidanthera/OpenCorePkg/pull/396) reveals a second effect. For the same 500 ms input, the AMD path produces **23.28% of XNU’s TSC ticks**.
+
+| 500 ms → TSC | Ticks | ms at 2,096,060,040 Hz |
+|:--|--:|--:|
+| OpenCore 1.0.8 · AMD | 244,013,504 | **116.415** |
+| XNU · candidate | 1,048,030,020 | **500.000** |
+
+Both rows use one frequency from the unpatched Ryzen 5 3500U DEBUG log below. **116.415 ms is a calculated wait budget.** Actual interrupt timing and the TLB shootdown deadline are separate questions.
+
+[Verify in 30 seconds](#quick-check) · [Trace the XNU code](#kernel-paths) · [Share a result](#replicate) · [한국어](README.ko.md)
+
+[Two-line patch](pair.patch) · [Test plan](TEST-PLAN.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
 ![OpenCore 1.0.8](https://img.shields.io/badge/OpenCore-1.0.8-24292f) ![Single-host boot](https://img.shields.io/badge/verification-single--host_boot-b45309) ![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-306998) ![MIT](https://img.shields.io/badge/license-MIT-167253)
 
@@ -8,6 +19,34 @@
 
 > **Real-hardware boot verified (single-host smoke test) · 2026-12-25**  
 > Static verification complete. One short session passed. Long-term stability, repeated boots and a causal link to TLB-shootdown panics remain unverified. This is a candidate patch.
+
+<a id="quick-check"></a>
+## Verify in 30 seconds
+
+Paste into a POSIX shell with Python 3. This reproduces integer division and the [x86-64 shift](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/x86_64/machine_routines_asm.s#L76-L88) without reading files or touching firmware.
+
+```bash
+python3 - <<'PY'
+hz = 2_096_060_040
+forward = (10**9 << 32) // hz
+for name, numerator in [('OC AMD', 10**9 << 32), ('XNU', 2**64 - 1)]:
+    inverse = numerator // forward
+    ticks = (500_000_000 * inverse) >> 32
+    print(f'{name:6}  {ticks:13,} ticks  {ticks * 1000 / hz:7.3f} ms')
+PY
+```
+
+<a id="kernel-paths"></a>
+## Which clock is waiting?
+
+- **Timer interrupts** — [Ventura](https://github.com/apple-oss-distributions/xnu/blob/xnu-8792.41.9/osfmk/i386/rtclock_native.c#L81-L135) and [Tahoe](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/i386/rtclock_native.c#L81-L135) have identical `rtclock_native.c` files at these tags. LAPIC one-shot uses the bus inverse. TSC deadline mode uses the TSC inverse. Earlier interrupts could have masked audio latency. Testing that explanation requires hardware timing data from the affected systems.
+- **Kernel debugger (KDP)** — [Initialization](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/i386/machine_routines.c#L960-L996) converts the release kernel’s default 500 ms into TSC ticks. [KDP](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/i386/mp.c#L1724-L1781) uses that budget to wait for other CPUs. Four earlier panic reports printed limits of **244,013,300–244,014,009 ticks**. Those limits agree closely with the model. They come from separate boots and do not measure elapsed time.
+- **TLB shootdown** — [pmap](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/x86_64/pmap.c#L3055-L3085) checks an absolute deadline. The conversion discrepancy alone cannot explain a TLB panic.
+
+<a id="replicate"></a>
+## Does your Ryzen match?
+
+An existing DEBUG log is enough to contribute. Open **Issues → New issue** with the CPU model, OS and OpenCore versions, and the frequency and two conversion factors for each clock. Audio regressions and unchanged results are especially useful. Keep raw logs and EFI private. Never induce a panic for this study.
 
 ## Reproduce the discrepancy
 
